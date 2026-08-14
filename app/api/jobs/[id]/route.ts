@@ -1,7 +1,19 @@
-import { error } from "@/lib/server/http";
+import { getJob } from "@/lib/server/store";
+import { error, json, withAuth } from "@/lib/server/http";
 
-// TODO(candidate): auth-guarded — return the job by id (404 if missing).
-// Note: in Next 15+, `params` is a Promise — `const { id } = await params`.
-export async function GET(_req: Request, _ctx: { params: Promise<{ id: string }> }) {
-  return error(501, "Not implemented: GET /api/jobs/[id]");
+// GET Job: auth-guarded — returns the job by id (404 if missing).
+export async function GET(
+  req: Request,
+  ctx: { params: Promise<{ id: string }> },
+) {
+  return withAuth(req, async () => {
+    const { id } = await ctx.params;
+    const job = getJob(id);
+
+    if (!job) {
+      return error(404, "Job not found");
+    }
+
+    return json(job);
+  });
 }
