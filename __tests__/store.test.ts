@@ -3,7 +3,9 @@ import {
   computeRun,
   createJob,
   FAIL_URL,
+  getJob,
   getRun,
+  listJobs,
   startRun,
   type RunRecord,
 } from "@/lib/server/store";
@@ -111,5 +113,47 @@ describe("encode run state machine", () => {
       jobId: job.id,
       stage: "QUEUED",
     });
+  });
+
+  it("keeps jobs NEW before a run starts", () => {
+    const job = createJob({ sourceUrl: SOURCE_URL, title: "Not started" });
+
+    expect(getJob(job.id)?.status).toBe("NEW");
+    expect(listJobs().find((item) => item.id === job.id)?.status).toBe("NEW");
+  });
+
+  it("reflects RUNNING status after a run starts", () => {
+    const job = createJob({ sourceUrl: SOURCE_URL, title: "Running input" });
+    const record = startRun(job.id);
+
+    expect(record).not.toBeNull();
+    expect(getJob(job.id, record?.startedAt)?.status).toBe("RUNNING");
+    expect(listJobs(record?.startedAt).find((item) => item.id === job.id)?.status).toBe("RUNNING");
+  });
+
+  it("derives COMPLETED job status from the latest run", () => {
+    const job = createJob({ sourceUrl: SOURCE_URL, title: "Completing input" });
+    const record = startRun(job.id);
+
+    if (!record) throw new Error("Expected startRun to create a run");
+
+    const afterCompletion = record.startedAt + 32_000;
+
+    expect(getJob(job.id, afterCompletion)?.status).toBe("COMPLETED");
+    expect(listJobs(afterCompletion).find((item) => item.id === job.id)?.status).toBe(
+      "COMPLETED",
+    );
+  });
+
+  it("derives FAILED job status from the latest corrupt-source run", () => {
+    const job = createJob({ sourceUrl: FAIL_URL, title: "Corrupt input" });
+    const record = startRun(job.id);
+
+    if (!record) throw new Error("Expected startRun to create a run");
+
+    const afterFailure = record.startedAt + 18_000;
+
+    expect(getJob(job.id, afterFailure)?.status).toBe("FAILED");
+    expect(listJobs(afterFailure).find((item) => item.id === job.id)?.status).toBe("FAILED");
   });
 });

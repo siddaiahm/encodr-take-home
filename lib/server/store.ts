@@ -184,14 +184,48 @@ export function computeRun(
 
 // --- job/run CRUD (provided) ---
 
-export function listJobs(): Job[] {
-  return [...jobs.values()].sort((a, b) =>
-    b.createdAt.localeCompare(a.createdAt),
-  );
+function jobWithComputedStatus(job: Job, now: number = Date.now()): Job {
+  if (!job.latestRunId) {
+    return job;
+  }
+
+  const runRecord = runs.get(job.latestRunId);
+
+  if (!runRecord) {
+    return job;
+  }
+
+  const run = computeRun(runRecord, now);
+
+  if (run.stage === "COMPLETED") {
+    return {
+      ...job,
+      status: "COMPLETED",
+    };
+  }
+
+  if (run.stage === "FAILED") {
+    return {
+      ...job,
+      status: "FAILED",
+    };
+  }
+
+  return {
+    ...job,
+    status: "RUNNING",
+  };
 }
 
-export function getJob(id: string): Job | null {
-  return jobs.get(id) ?? null;
+export function listJobs(now: number = Date.now()): Job[] {
+  return [...jobs.values()]
+    .map((job) => jobWithComputedStatus(job, now))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export function getJob(id: string, now: number = Date.now()): Job | null {
+  const job = jobs.get(id);
+  return job ? jobWithComputedStatus(job, now) : null;
 }
 
 export function createJob(input: { sourceUrl: string; title?: string }): Job {
@@ -229,8 +263,7 @@ export function startRun(jobId: string): RunRecord | null {
   };
   runs.set(record.id, record);
   job.latestRunId = record.id;
-  // TODO(candidate): you'll probably also want the job's status in listJobs()/getJob() to reflect
-  // its latest run (RUNNING / COMPLETED / FAILED). Decide where that derivation lives.
+  job.status = "RUNNING";
   return record;
 }
 
