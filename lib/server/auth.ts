@@ -1,18 +1,121 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+
 import type { User } from "@/lib/types";
 
 // Mock auth for the exercise — no real identity provider, no database.
-//
-// TODO(candidate): implement token issuance + verification.
-//  - issueTokens(): mint a SHORT-LIVED access token (~60s, so the client's refresh path is
-//    observable) and a longer-lived refresh token. A signed JWT or an opaque token you verify
-//    server-side both work.
-//  - verify the access token in getUserIdFromRequest(), and the refresh token in the refresh route.
-//  - Remember: native EventSource can't send an Authorization header — decide how the SSE route
-//    will authenticate (header via fetch-event-source? short-lived query token? cookie?).
+
+type TokenType = "access" | "refresh";
+
+type TokenPayload = {
+  sub: string;
+  type: TokenType;
+  iat: number;
+  exp: number;
+};
+
+const ACCESS_TOKEN_TTL_SECONDS = 60;
+const REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7;
+
+const TOKEN_SECRET =
+  process.env.ENCODR_TOKEN_SECRET ?? "encodr-take-home-dev-secret";
+
+function base64UrlEncode(value: string): string {
+  return Buffer.from(value, "utf8").toString("base64url");
+}
+
+function base64UrlDecode(value: string): string {
+  return Buffer.from(value, "base64url").toString("utf8");
+}
+
+function sign(value: string): string {
+  return createHmac("sha256", TOKEN_SECRET).update(value).digest("base64url");
+}
+
+function isTokenPayload(value: unknown): value is TokenPayload {
+  if (!value || typeof value !== "object") return false;
+
+  const payload = value as Partial<TokenPayload>;
+
+  return (
+    typeof payload.sub === "string" &&
+    (payload.type === "access" || payload.type === "refresh") &&
+    typeof payload.iat === "number" &&
+    typeof payload.exp === "number"
+  );
+}
+
+function issueToken(
+  userId: string,
+  type: TokenType,
+  ttlSeconds: number,
+): string {
+  const now = Math.floor(Date.now() / 1000);
+
+  const header = {
+    alg: "HS256",
+    typ: "JWT",
+  };
+
+  const payload: TokenPayload = {
+    sub: userId,
+    type,
+    iat: now,
+    exp: now + ttlSeconds,
+  };
+
+  const encodedHeader = base64UrlEncode(JSON.stringify(header));
+  const encodedPayload = base64UrlEncode(JSON.stringify(payload));
+  const data = `${encodedHeader}.${encodedPayload}`;
+  const signature = sign(data);
+
+  return `${data}.${signature}`;
+}
+
+function signaturesMatch(actual: string, expected: string): boolean {
+  const actualBuffer = Buffer.from(actual);
+  const expectedBuffer = Buffer.from(expected);
+
+  if (actualBuffer.length !== expectedBuffer.length) return false;
+
+  return timingSafeEqual(actualBuffer, expectedBuffer);
+}
+
+function verifyToken(token: string, expectedType: TokenType): string | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+
+  const [encodedHeader, encodedPayload, signature] = parts;
+  if (!encodedHeader || !encodedPayload || !signature) return null;
+
+  const data = `${encodedHeader}.${encodedPayload}`;
+  const expectedSignature = sign(data);
+
+  if (!signaturesMatch(signature, expectedSignature)) return null;
+
+  try {
+    const parsedPayload = JSON.parse(
+      base64UrlDecode(encodedPayload),
+    ) as unknown;
+
+    if (!isTokenPayload(parsedPayload)) return null;
+    if (parsedPayload.type !== expectedType) return null;
+    if (parsedPayload.exp <= Math.floor(Date.now() / 1000)) return null;
+    if (!findUser(parsedPayload.sub)) return null;
+
+    return parsedPayload.sub;
+  } catch {
+    return null;
+  }
+}
 
 // The one hard-coded user. Documented in the README.
 const USERS: (User & { password: string })[] = [
-  { id: "u_demo", email: "demo@encodr.dev", name: "Demo User", password: "password123" },
+  {
+    id: "u_demo",
+    email: "demo@encodr.dev",
+    name: "Demo User",
+    password: "password123",
+  },
 ];
 
 export function authenticate(email: string, password: string): User | null {
@@ -29,24 +132,40 @@ export function findUser(id: string): User | null {
   return safe;
 }
 
-export function issueTokens(_userId: string): { accessToken: string; refreshToken: string } {
-  // TODO(candidate): mint real tokens.
-  throw new Error("Not implemented: issueTokens");
+export function issueTokens(userId: string): {
+  accessToken: string;
+  refreshToken: string;
+} {
+  if (!findUser(userId)) {
+    throw new Error("Cannot issue token for unknown user");
+  }
+
+  return {
+    accessToken: issueToken(userId, "access", ACCESS_TOKEN_TTL_SECONDS),
+    refreshToken: issueToken(userId, "refresh", REFRESH_TOKEN_TTL_SECONDS),
+  };
 }
 
-export function issueAccessToken(_userId: string): string {
-  // TODO(candidate): mint a new short-lived access token from a valid refresh.
-  throw new Error("Not implemented: issueAccessToken");
+export function issueAccessToken(userId: string): string {
+  if (!findUser(userId)) {
+    throw new Error("Cannot issue an access token for unknown user");
+  }
+
+  return issueToken(userId, "access", ACCESS_TOKEN_TTL_SECONDS);
 }
 
 /** Return the authenticated userId from the request, or null. */
-export function getUserIdFromRequest(_req: Request): string | null {
-  // TODO(candidate): read + verify the bearer (or query) token and return its subject.
-  return null;
+export function getUserIdFromRequest(req: Request): string | null {
+  const authorization = req.headers.get("authorization");
+  if (!authorization?.startsWith("Bearer ")) return null;
+
+  const token = authorization.slice("Bearer ".length).trim();
+  if (!token) return null;
+
+  return verifyToken(token, "access");
 }
 
 /** Verify a refresh token and return its subject (userId), or null. */
-export function verifyRefreshToken(_token: string): string | null {
-  // TODO(candidate): verify signature + expiry + type.
-  return null;
+export function verifyRefreshToken(token: string): string | null {
+  return verifyToken(token, "refresh");
 }
