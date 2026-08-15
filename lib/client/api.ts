@@ -55,7 +55,7 @@ interface RequestOptions {
 function dispatchLogout() {
   clearTokens();
 
-  if (typeof window !== undefined) {
+  if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(AUTH_LOGOUT_EVENT));
   }
 }
