@@ -21,9 +21,9 @@ export async function POST(req: Request) {
       return json(
         {
           detail: "Invalid run input",
-          fieldError: z.flattenError(parsed.error).fieldErrors,
+          fieldErrors: z.flattenError(parsed.error).fieldErrors,
         },
-        4000,
+        400,
       );
     }
 
