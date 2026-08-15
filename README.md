@@ -1,60 +1,160 @@
-# Encodr — Fullstack Take-Home
+# Encodr - Fullstack Take-Home
 
-Thanks for taking the time! This is a small **media transcoding dashboard**. You'll build a flow where
-a signed-in user creates an encode **job** from a media URL, starts a **transcode run**, watches its
-**progress stream in live**, and sees the **output renditions** when it finishes.
+Encodr is a small media transcoding dashboard built with Next.js App Router, React, TypeScript,
+TanStack Query, React Hook Form, Zod, and Server-Sent Events.
 
-The full brief — requirements, the API contract, and what we look for — is in **`BRIEF.md`** in this
-repo. Read it first; this README only covers running the scaffold.
+A demo user can sign in, create an encode job from a media URL, start a transcode run, watch live
+progress, and see generated renditions when the run completes.
 
-## Run it
+## Quick Start
 
 ```bash
 npm install
-npm run dev        # http://localhost:3000
-npm run test:run   # tests (one example test is included and passes)
-npm run typecheck  # tsc --noEmit
-npm run build      # production build
+npm run dev
 ```
 
-Requires **Node 20+**. **Demo login:** `demo@encodr.dev` / `password123`.
+Open [http://localhost:3000](http://localhost:3000).
 
-On a fresh checkout the app runs but most features are stubbed — the API routes return `501` and the
-client logic is unimplemented. That's expected: your job is to fill in the `TODO(candidate)` markers.
+Demo login:
 
-## What's provided vs. what you build
+```text
+Email: demo@encodr.dev
+Password: password123
+```
 
-**Provided (so you don't fight setup):**
-- Next.js (App Router) + TypeScript (strict) + Tailwind, configured and running.
-- TanStack Query, React Hook Form + Zod, `@microsoft/fetch-event-source` installed.
-- The **API contract** as shared types (`lib/types.ts`) and the schema file (`lib/schemas.ts`).
-- The app shell + auth-aware layout, a working sign-in page, token storage plumbing
-  (`lib/client/token-store.ts`), HTTP helpers (`lib/server/http.ts`), and a couple of UI components.
-- Worked examples of the React Query pattern (`useJobs`, `useJob`).
+Requires Node 20+.
 
-**You implement (look for `TODO(candidate)`):**
-- `lib/server/auth.ts` — issue/verify tokens (short-lived access + refresh).
-- `app/api/**` — the Route Handlers (auth, jobs, runs, and the **SSE** progress stream).
-- `lib/server/store.ts` — `computeRun()`: the encode run's stage/progress state machine.
-- `lib/client/api.ts` — 401 → silent refresh + single retry.
-- `lib/client/auth-context.tsx` — `login()`.
-- `lib/client/use-run-stream.ts` — the SSE subscription hook (with cleanup).
-- `lib/client/hooks.ts` — create-job / start-run mutations.
-- `lib/schemas.ts` — real source-URL validation.
-- The **job list + create form** and the **job detail** screen (run controls, live progress, results).
+## Scripts
 
-Use `https://cdn.example.com/videos/corrupt.mp4` as a source URL — your run state machine should make
-that one **fail** partway, so you can build (and we can see) the error/retry path.
+```bash
+npm run dev        # Start the local Next.js dev server
+npm run test:run   # Run Vitest tests once
+npm run typecheck  # Run TypeScript without emitting files
+npm run build      # Build the production app
+```
 
-## Notes & ground rules
+## Implemented Features
 
-- State can live **in-memory** (a module-level `Map`) — no database needed. Restarting the dev server
-  wiping data is fine.
-- Keep the access-token TTL short (~60s) so your refresh path is actually exercised.
-- AI tools are allowed, but you own every line — there's a follow-up interview where you'll explain and
-  extend your own code.
-- If something's ambiguous, make a reasonable call, note it here, and move on.
+- Mock login with short-lived access tokens and longer-lived refresh tokens.
+- Auth-guarded jobs and runs API routes.
+- Shared Zod schemas for client and server validation.
+- Job list and create-job form with server field-error mapping.
+- Encode run state machine with live progress across QUEUED, DOWNLOADING, PROBING, TRANSCODING,
+  PACKAGING, COMPLETED, and FAILED.
+- SSE progress stream for run detail pages.
+- Job detail workflow with start, retry, live log, progress bar, failure state, and completed results.
+- Client API wrapper that attaches access tokens, silently refreshes on one 401, and retries once.
+- Meaningful unit and component tests for schemas, auth, route handlers, store logic, hooks, pages,
+  SSE behavior, and client API behavior.
 
-When you're done, please update this README with: anything you assumed, key design decisions
-(especially how you authenticated the SSE stream and how the refresh/retry works), and what you'd do
-next with more time.
+## API Contract
+
+```text
+POST   /api/auth/login          -> { accessToken, refreshToken, user }
+POST   /api/auth/refresh        -> { accessToken }
+GET    /api/jobs                -> Job[]                  auth required
+POST   /api/jobs                -> Job                    auth required, body: { sourceUrl, title? }
+GET    /api/jobs/:id            -> Job                    auth required
+POST   /api/runs                -> { runId }              auth required, body: { jobId }
+GET    /api/runs/:id            -> EncodeRun              auth required
+GET    /api/runs/:id/events     -> text/event-stream      auth required
+```
+
+## Validation Rules
+
+Job creation uses the shared schema in `lib/schemas.ts` on both client and server.
+
+Source URLs must:
+
+- be non-empty,
+- be syntactically valid,
+- use `http:` or `https:`,
+- include a file path,
+- end with `.mp4`, `.mov`, `.webm`, or `.mkv`.
+
+The optional title is trimmed and capped at 80 characters. Empty title input is treated as absent so
+the server/store logic can apply its default title behavior cleanly.
+
+## Design Decisions
+
+### Auth
+
+Auth is intentionally mocked for the exercise. Tokens are HMAC-signed JWT-like strings issued by
+`lib/server/auth.ts`.
+
+- Access token TTL is short, around 60 seconds, so the refresh path is easy to exercise.
+- Refresh tokens last longer and are exchanged through `POST /api/auth/refresh`.
+- API routes use the `Authorization: Bearer <token>` header.
+- Invalid or missing auth returns `401`.
+
+### Refresh And Retry
+
+The client API wrapper in `lib/client/api.ts` attaches the access token to requests. If a request gets
+a `401`, it attempts one silent refresh and retries the original request once.
+
+Concurrent 401s share a single in-flight refresh promise, which avoids sending multiple refresh
+requests at the same time. If refresh fails, stored tokens are cleared and the auth provider is
+notified through a browser event so the user can be returned to sign-in.
+
+### SSE Authentication
+
+Native `EventSource` cannot send custom `Authorization` headers, so the app uses
+`@microsoft/fetch-event-source` for the run progress stream. This keeps SSE auth consistent with the
+rest of the API: the access token is sent in the `Authorization` header instead of putting tokens in
+query strings.
+
+### Run State Machine
+
+Run state is derived from a stored `startedAt` timestamp and the current clock. The state machine is a
+pure calculation in `computeRun()`, which makes progress deterministic and straightforward to test.
+
+The magic source URL below intentionally fails partway through a run:
+
+```text
+https://cdn.example.com/videos/corrupt.mp4
+```
+
+Jobs derive their visible status from the latest run, so the list/detail UI reflects RUNNING,
+COMPLETED, and FAILED without duplicating run progress data in multiple places.
+
+### State Storage
+
+Jobs and runs are stored in module-level in-memory maps. This matches the brief and keeps the focus on
+API boundaries, workflow modeling, streaming, and client state. Restarting the dev server clears data.
+
+## Testing Strategy
+
+The tests focus on behavior that would be costly to break:
+
+- shared validation contracts,
+- token issue/verify and refresh behavior,
+- authenticated API route responses,
+- run progress and terminal states,
+- SSE lifecycle and cleanup,
+- client refresh/retry behavior,
+- React Query mutations and cache invalidation,
+- form validation and server error display,
+- job detail live-progress priority and terminal result handling.
+
+Run them with:
+
+```bash
+npm run test:run
+```
+
+## Assumptions
+
+- There is one hard-coded demo user.
+- No real database, queue, worker, or media processing service is used.
+- Simulated run progress is time-based rather than background-job based.
+- SSE progress is polled from computed run state and closes when a terminal stage is reached.
+- The UI favors clarity and workflow completeness over visual polish.
+
+## What I Would Do Next
+
+- Add a Playwright end-to-end test for login, create job, start run, and completed results.
+- Persist jobs/runs in a real database.
+- Move transcode execution into a background worker or queue.
+- Add SSE reconnect/resume support after transient network failures.
+- Add refresh-token rotation and server-side token revocation.
+- Add optimistic create-job UI with rollback on failure.
