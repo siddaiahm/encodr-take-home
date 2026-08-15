@@ -76,6 +76,7 @@ export async function GET(
         }
 
         function sendUpdate() {
+          if (closed) return;
           const run = getRun(id);
 
           if (!run) {
@@ -103,7 +104,9 @@ export async function GET(
         req.signal.addEventListener("abort", close);
 
         sendUpdate();
-        interval = setInterval(sendUpdate, STREAM_INTERVAL_MS);
+        if (!closed) {
+          interval = setInterval(sendUpdate, STREAM_INTERVAL_MS);
+        }
       },
 
       cancel() {
