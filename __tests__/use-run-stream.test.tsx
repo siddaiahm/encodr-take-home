@@ -25,6 +25,9 @@ vi.mock("@microsoft/fetch-event-source", () => ({
 }));
 
 const roots: Root[] = [];
+const renderCounts = {
+  unstable: 0,
+};
 
 function HookHarness({
   runId,
@@ -38,6 +41,15 @@ function HookHarness({
   return <pre data-testid="state">{JSON.stringify(state)}</pre>;
 }
 
+function UnstableTerminalHarness({ runId }: { runId: string }) {
+  renderCounts.unstable += 1;
+  const state = useRunStream(runId, () => {
+    // Intentionally unstable callback: this used to trigger stream reconnect loops.
+  });
+
+  return <pre data-testid="state">{JSON.stringify(state)}</pre>;
+}
+
 function renderHarness(runId: string | null, onTerminal?: () => void): HTMLDivElement {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -46,6 +58,19 @@ function renderHarness(runId: string | null, onTerminal?: () => void): HTMLDivEl
 
   act(() => {
     root.render(<HookHarness runId={runId} onTerminal={onTerminal} />);
+  });
+
+  return container;
+}
+
+function renderUnstableTerminalHarness(runId: string): HTMLDivElement {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  roots.push(root);
+
+  act(() => {
+    root.render(<UnstableTerminalHarness runId={runId} />);
   });
 
   return container;
@@ -95,6 +120,7 @@ describe("useRunStream", () => {
     document.body.innerHTML = "";
     clearTokens();
     fetchEventSourceMock.mockClear();
+    renderCounts.unstable = 0;
   });
 
   afterEach(() => {
@@ -292,5 +318,28 @@ describe("useRunStream", () => {
     });
 
     expect(signal?.aborted).toBe(true);
+  });
+
+  it("does not reconnect when onTerminal callback identity changes each render", async () => {
+    setTokens({ accessToken: "access_123" });
+    const container = renderUnstableTerminalHarness("r_123");
+
+    await waitForAssertion(() => {
+      expect(fetchEventSourceMock).toHaveBeenCalledTimes(1);
+    });
+
+    sendEvent({
+      stage: "TRANSCODING",
+      progressPct: 62,
+      message: "Transcoding renditions",
+    });
+
+    await waitForAssertion(() => {
+      expect(currentState(container).stage).toBe("TRANSCODING");
+    });
+
+    expect(renderCounts.unstable).toBeGreaterThan(1);
+    expect(fetchEventSourceMock).toHaveBeenCalledTimes(1);
+    expect(lastOptions().signal?.aborted).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fetchEventSource } from "@microsoft/fetch-event-source";
 
 import { getAccessToken } from "@/lib/client/token-store";
@@ -62,6 +62,11 @@ export function useRunStream(
   onTerminal?: () => void,
 ): RunStreamState {
   const [state, setState] = useState<RunStreamState>(initialState);
+  const onTerminalRef = useRef(onTerminal);
+
+  useEffect(() => {
+    onTerminalRef.current = onTerminal;
+  }, [onTerminal]);
 
   useEffect(() => {
     if (!runId) {
@@ -124,7 +129,7 @@ export function useRunStream(
 
         if (terminal && !terminalNotified) {
           terminalNotified = true;
-          onTerminal?.();
+          onTerminalRef.current?.();
         }
       },
       onclose() {
@@ -159,12 +164,8 @@ export function useRunStream(
     return () => {
       active = false;
       controller.abort();
-      setState((current) => ({
-        ...current,
-        connected: false,
-      }));
     };
-  }, [runId, onTerminal]);
+  }, [runId]);
 
   return state;
 }
