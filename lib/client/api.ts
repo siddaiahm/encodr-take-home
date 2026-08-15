@@ -1,10 +1,19 @@
-import { getAccessToken } from "@/lib/client/token-store";
+import {
+  clearTokens,
+  getAccessToken,
+  getRefreshToken,
+  setTokens,
+} from "@/lib/client/token-store";
 
 export class ApiError extends Error {
   status: number;
   /** Field-level errors from a 422, keyed by form field name. */
   fieldErrors?: Record<string, string[]>;
-  constructor(status: number, message: string, fieldErrors?: Record<string, string[]>) {
+  constructor(
+    status: number,
+    message: string,
+    fieldErrors?: Record<string, string[]>,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
@@ -14,6 +23,12 @@ export class ApiError extends Error {
 
 /** Fired when auth is unrecoverable. The auth provider listens for this and logs the user out. */
 export const AUTH_LOGOUT_EVENT = "encodr:logout";
+
+type RefreshResponse = {
+  accessToken: string;
+};
+
+let refreshPromise: Promise<string | null> | null = null;
 
 async function parseError(res: Response): Promise<ApiError> {
   let detail = res.statusText || "Request failed";
@@ -37,7 +52,57 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
-async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+function dispatchLogout() {
+  clearTokens();
+
+  if (typeof window !== undefined) {
+    window.dispatchEvent(new Event(AUTH_LOGOUT_EVENT));
+  }
+}
+
+async function refreshAccessToken(): Promise<string | null> {
+  const refreshToken = getRefreshToken();
+
+  if (!refreshToken) {
+    return null;
+  }
+
+  const res = await fetch("/api/auth/refresh", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ refreshToken }),
+  });
+
+  if (!res.ok) {
+    return null;
+  }
+
+  const body = (await res.json()) as RefreshResponse;
+
+  if (!body.accessToken) {
+    return null;
+  }
+
+  setTokens({ accessToken: body.accessToken });
+
+  return body.accessToken;
+}
+
+async function getSharedRefreshToken(): Promise<string | null> {
+  refreshPromise ??= refreshAccessToken().finally(() => {
+    refreshPromise = null;
+  });
+
+  return refreshPromise;
+}
+
+async function request<T>(
+  path: string,
+  options: RequestOptions = {},
+  hasRetried: boolean = false,
+): Promise<T> {
   const headers: Record<string, string> = {};
   const access = getAccessToken();
   if (access) headers["authorization"] = `Bearer ${access}`;
@@ -50,10 +115,15 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     signal: options.signal,
   });
 
-  // TODO(candidate): handle 401 here — attempt ONE silent refresh (POST /api/auth/refresh) and
-  // retry the original request once. If the refresh fails, clear tokens and dispatch
-  // AUTH_LOGOUT_EVENT so the app can route back to /signin.
-  // Bonus: make sure several requests that 401 at the same time share ONE refresh, not N.
+  if (res.status === 401 && !hasRetried) {
+    const newAccessToken = await getSharedRefreshToken();
+
+    if (newAccessToken) {
+      return request<T>(path, options, true);
+    }
+
+    dispatchLogout();
+  }
 
   if (!res.ok) throw await parseError(res);
   if (res.status === 204) return undefined as T;
@@ -62,5 +132,6 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, { signal }),
-  post: <T>(path: string, body?: unknown) => request<T>(path, { method: "POST", body }),
+  post: <T>(path: string, body?: unknown) =>
+    request<T>(path, { method: "POST", body }),
 };
