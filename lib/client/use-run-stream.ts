@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Stage } from "@/lib/types";
+import { fetchEventSource } from "@microsoft/fetch-event-source";
+
+import { getAccessToken } from "@/lib/client/token-store";
+import { isTerminalStage, type RunEvent, type Stage } from "@/lib/types";
 
 export interface RunStreamState {
   stage: Stage | null;
@@ -21,26 +24,147 @@ const initialState: RunStreamState = {
   done: false,
 };
 
-/**
- * TODO(candidate): subscribe to /api/runs/:id/events (SSE) and track live progress.
- *
- * Requirements:
- *  - update stage / progressPct / log as events arrive,
- *  - set done=true on a terminal stage and call onTerminal() (so the caller can refetch),
- *  - TEAR DOWN the connection on unmount and whenever runId changes — no leaked streams,
- *    no state updates after the component unmounts,
- *  - surface a failed run's error.
- *
- * Hint: native EventSource can't send an Authorization header. `@microsoft/fetch-event-source`
- * (already a dependency) lets you set headers and abort via an AbortController.
- */
-export function useRunStream(runId: string | null, _onTerminal?: () => void): RunStreamState {
-  const [state] = useState<RunStreamState>(initialState);
+function appendLog(log: string[], message: string): string[] {
+  return [...log, message].slice(-100);
+}
+
+function parseRunEvent(data: string): RunEvent | null {
+  try {
+    const parsed = JSON.parse(data) as unknown;
+
+    if (!parsed || typeof parsed !== "object") {
+      return null;
+    }
+
+    const event = parsed as Partial<RunEvent>;
+
+    if (
+      typeof event.stage !== "string" ||
+      typeof event.progressPct !== "number" ||
+      typeof event.message !== "string"
+    ) {
+      return null;
+    }
+
+    return {
+      stage: event.stage as Stage,
+      progressPct: event.progressPct,
+      message: event.message,
+      error: typeof event.error === "string" ? event.error : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function useRunStream(
+  runId: string | null,
+  onTerminal?: () => void,
+): RunStreamState {
+  const [state, setState] = useState<RunStreamState>(initialState);
 
   useEffect(() => {
-    if (!runId) return;
-    // TODO(candidate): open the stream here and return a cleanup function.
-  }, [runId]);
+    if (!runId) {
+      setState(initialState);
+      return;
+    }
+
+    const accessToken = getAccessToken();
+
+    if (!accessToken) {
+      setState({
+        ...initialState,
+        error: "Missing access token",
+        done: true,
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+
+    let active = true;
+    let terminalNotified = false;
+
+    setState({
+      ...initialState,
+      connected: true,
+    });
+
+    void fetchEventSource(`/api/runs/${runId}/events`, {
+      signal: controller.signal,
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+      },
+      openWhenHidden: true,
+      onmessage(message) {
+        if (!active) {
+          return;
+        }
+
+        const event = parseRunEvent(message.data);
+
+        if (!event) {
+          setState((current) => ({
+            ...current,
+            log: appendLog(current.log, "Received malformed progress event"),
+          }));
+          return;
+        }
+
+        const terminal = isTerminalStage(event.stage);
+
+        setState((current) => ({
+          stage: event.stage,
+          progressPct: event.progressPct,
+          log: appendLog(current.log, event.message),
+          error: event.error ?? null,
+          connected: !terminal,
+          done: terminal,
+        }));
+
+        if (terminal && !terminalNotified) {
+          terminalNotified = true;
+          onTerminal?.();
+        }
+      },
+      onclose() {
+        if (!active) return;
+
+        setState((current) => ({
+          ...current,
+          connected: false,
+        }));
+      },
+      onerror(error) {
+        if (!active || controller.signal.aborted) return;
+        setState((current) => ({
+          ...current,
+          connected: false,
+          error:
+            error instanceof Error ? error.message : "Progress stream failed",
+        }));
+        throw error;
+      },
+    }).catch((error: unknown) => {
+      if (!active || controller.signal.aborted) return;
+
+      setState((current) => ({
+        ...current,
+        connected: false,
+        error:
+          error instanceof Error ? error.message : "Progress stream failed",
+      }));
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+      setState((current) => ({
+        ...current,
+        connected: false,
+      }));
+    };
+  }, [runId, onTerminal]);
 
   return state;
 }
